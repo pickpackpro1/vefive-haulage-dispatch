@@ -994,6 +994,28 @@ function dedupePaymentTerms(list, jobs) {
     return !key || keep.has(p.id);
   });
 }
+// Backfills sourceJobId onto payment records that don't have one (e.g.
+// imported from an older backup, before records were linked to jobs) by
+// matching load/reference number to a current job. Without this link, the
+// Payments tab can't recognise a record as "this job's row" — it shows as an
+// orphan, and saving from anywhere that supplies sourceJobId (like History)
+// can't find it to update, creating a duplicate instead.
+function relinkPaymentTermsToJobs(list, jobs) {
+  const jobIdByRef = new Map();
+  for (const j of jobs || []) {
+    const key = (j.reference || '').trim().toUpperCase();
+    if (key && !jobIdByRef.has(key)) jobIdByRef.set(key, j.id);
+  }
+  return (list || []).map(p => {
+    if (p.sourceJobId) return p;
+    const key = (p.loadId || p.reference || '').trim().toUpperCase();
+    const jobId = key && jobIdByRef.get(key);
+    return jobId ? {
+      ...p,
+      sourceJobId: jobId
+    } : p;
+  });
+}
 const blankExpense = () => ({
   id: '',
   date: todayStrLocal(),
@@ -4324,6 +4346,27 @@ function HaulageDispatchDashboard() {
       paymentTermsDedupedAt: new Date().toISOString()
     }));
   }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  // One-time repair: a backup restore/import can bring in payment records
+  // that were never linked to a job (sourceJobId missing), which makes them
+  // show as orphan rows and lets a save from History create a duplicate
+  // instead of updating them. Re-link by load/reference number, then dedupe
+  // again in case relinking made two records point at the same job.
+  useEffect(() => {
+    if (!loaded) return;
+    if (!loadOk.paymentTerms || !loadOk.jobs) return;
+    if (settings.paymentTermsRelinkedAt) return;
+    const relinked = relinkPaymentTermsToJobs(paymentTerms, jobs);
+    const deduped = dedupePaymentTerms(relinked, jobs);
+    const relinkedCount = relinked.filter((p, i) => p.sourceJobId && p.sourceJobId !== paymentTerms[i]?.sourceJobId).length;
+    if (relinkedCount > 0 || deduped.length !== paymentTerms.length) {
+      setPaymentTerms(deduped);
+      if (relinkedCount > 0) setToast(`Linked ${relinkedCount} payment record${relinkedCount === 1 ? '' : 's'} back to their jobs`);
+    }
+    setSettings(s => ({
+      ...s,
+      paymentTermsRelinkedAt: new Date().toISOString()
+    }));
+  }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(''), 3000);
@@ -4624,8 +4667,15 @@ function HaulageDispatchDashboard() {
       setDismissedPaymentJobs(dismissedPaymentJobs.filter(id => id !== pt.sourceJobId));
     }
     // Same job or same load reference already has a record — update it in
-    // place instead of creating a duplicate row for the same job.
-    const existing = pt.sourceJobId ? paymentTerms.find(p => p.sourceJobId === pt.sourceJobId) : pt.loadId ? paymentTerms.find(p => !p.sourceJobId && p.loadId === pt.loadId) : null;
+    // place instead of creating a duplicate row for the same job. Matching
+    // by sourceJobId alone isn't enough on its own: an older or imported
+    // record may not have sourceJobId set yet, so a save that DOES supply
+    // one (e.g. from History) would miss it and create a duplicate instead
+    // of updating it. Falling back to a load-number match catches that case
+    // — and since the update below spreads `pt` over it, this also backfills
+    // sourceJobId onto the old record, healing the link for next time.
+    const key = (pt.loadId || pt.reference || '').trim().toUpperCase();
+    const existing = (pt.sourceJobId && paymentTerms.find(p => p.sourceJobId === pt.sourceJobId)) || (key && paymentTerms.find(p => (p.loadId || p.reference || '').trim().toUpperCase() === key)) || null;
     if (existing) {
       setPaymentTerms(paymentTerms.map(p => p.id === existing.id ? {
         ...p,

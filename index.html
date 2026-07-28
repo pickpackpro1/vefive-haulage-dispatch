@@ -4199,6 +4199,49 @@ function HaulageDispatchDashboard() {
     if (loadOk.checkinSettings) window.storage.set('checkinSettings', JSON.stringify(checkinSettings)).catch(() => {});
   }, [checkinSettings, loadOk.checkinSettings]);
 
+  // Live sync: pushes changes from other tabs/devices the moment they save,
+  // instead of only ever loading data once at boot (which is how two open
+  // sessions could silently overwrite each other with stale data). Requires
+  // Realtime turned on for the app_data table in the Supabase dashboard
+  // (Database → Replication) — a harmless no-op if it isn't, the app just
+  // falls back to load-once behaviour. The JSON.stringify comparison against
+  // each setter's previous value is what stops this from ping-ponging: an
+  // echo of our own write matches what's already in state, so it's skipped
+  // (same reference returned, no re-render, no re-save) — only a genuinely
+  // different value from elsewhere actually applies.
+  useEffect(() => {
+    if (!window.__sb) return;
+    const setters = {
+      settings: v => setSettings(prev => JSON.stringify(prev) === v ? prev : { ...DEFAULT_SETTINGS, ...JSON.parse(v) }),
+      jobs: v => setJobs(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v).map(migrateJob)),
+      customers: v => setCustomers(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      fuelLogs: v => setFuelLogs(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      drivers: v => setDrivers(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      driverDayLogs: v => setDriverDayLogs(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      expenses: v => setExpenses(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      paymentTerms: v => setPaymentTerms(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      dismissedPaymentJobs: v => setDismissedPaymentJobs(prev => JSON.stringify(prev) === v ? prev : JSON.parse(v)),
+      checkinSettings: v => setCheckinSettings(prev => JSON.stringify(prev) === v ? prev : { ...prev, ...JSON.parse(v) })
+    };
+    const channel = window.__sb.channel('app_data_sync').on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'app_data'
+    }, payload => {
+      const row = payload.new;
+      if (!row || !row.key || row.value == null) return;
+      const setter = setters[row.key];
+      if (setter) {
+        try {
+          setter(row.value);
+        } catch (_) {}
+      }
+    }).subscribe();
+    return () => {
+      window.__sb.removeChannel(channel);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   // One-time migration: if existing jobs carry driverHours and no day logs have
   // been seeded yet, populate the log from those job hours. Tracked via a
   // settings flag so the migration never runs twice (even if logs are deleted).

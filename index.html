@@ -4075,6 +4075,7 @@ async function copyToClipboard(text) {
 /* ================================================================== */
 /*  Main app                                                            */
 /* ================================================================== */
+const VALID_TABS = new Set(['calculator', 'today', 'schedule', 'backloads', 'fuel', 'history', 'reports', 'pnl', 'customers', 'drivers', 'loads', 'payments', 'checkin', 'previousJobs', 'settings']);
 function HaulageDispatchDashboard() {
   const [loaded, setLoaded] = useState(false);
   // Per-key "safe to autosave" flags. A key only becomes true once its
@@ -4086,7 +4087,16 @@ function HaulageDispatchDashboard() {
   // when the load succeeded — it's just re-saving what it read), but a key
   // whose GET failed was echoed back as [] over real data.
   const [loadOk, setLoadOk] = useState({});
-  const [tab, setTab] = useState('calculator');
+  // Remembers which tab was open per-device (not synced — a shared "last
+  // tab" would be jarring across different people's devices) so a refresh
+  // stays put instead of jumping back to Calculator.
+  const [tab, setTab] = useState(() => {
+    const saved = localStorage.getItem('vefive_last_tab');
+    return VALID_TABS.has(saved) ? saved : 'calculator';
+  });
+  useEffect(() => {
+    localStorage.setItem('vefive_last_tab', tab);
+  }, [tab]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [jobs, setJobs] = useState([]);
   const [customers, setCustomers] = useState([]);

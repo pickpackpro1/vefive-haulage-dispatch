@@ -12030,6 +12030,7 @@ function PaymentsView({
 }) {
   const [showPaid, setShowPaid] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [search, setSearch] = useState('');
   // Every non-cancelled, non-dismissed job gets a row here, not just ones
   // that already have a saved payment record — jobs without one get a
   // "virtual" row built straight from the job, so a due date can be set on
@@ -12074,12 +12075,14 @@ function PaymentsView({
       status: paymentStatus(p)
     }));
     const withStatus = [...fromJobs, ...orphanRecords];
-    const visible = showPaid ? withStatus : withStatus.filter(r => !r.p.paid);
+    const paidFiltered = showPaid ? withStatus : withStatus.filter(r => !r.p.paid);
+    const term = search.trim().toUpperCase();
+    const visible = term ? paidFiltered.filter(r => (r.p.reference || r.p.loadId || '').toUpperCase().includes(term)) : paidFiltered;
     return visible.sort((a, b) => {
       if (a.p.paid !== b.p.paid) return a.p.paid ? 1 : -1;
       return (a.p.dueDate || '9999-99-99').localeCompare(b.p.dueDate || '9999-99-99');
     });
-  }, [jobs, paymentTerms, dismissedPaymentJobs, showPaid]);
+  }, [jobs, paymentTerms, dismissedPaymentJobs, showPaid, search]);
   // Persists a virtual (job-only) row for the first time on edit; updates the
   // real record otherwise.
   const ensureAndUpdate = (p, patch) => {
@@ -12217,7 +12220,18 @@ function PaymentsView({
     icon: Receipt
   }, "Payment terms"), /*#__PURE__*/React.createElement("div", {
     className: "flex items-center gap-3 flex-wrap"
-  }, /*#__PURE__*/React.createElement("label", {
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "relative"
+  }, /*#__PURE__*/React.createElement(Search, {
+    size: 14,
+    className: "absolute left-2.5 top-1/2 -translate-y-1/2 text-stone-400"
+  }), /*#__PURE__*/React.createElement("input", {
+    type: "text",
+    value: search,
+    onChange: e => setSearch(e.target.value),
+    placeholder: "Search by reference…",
+    className: "pl-8 pr-3 py-1.5 text-sm border border-stone-300 rounded w-44 focus:outline-none focus:ring-1 focus:ring-amber-600"
+  })), /*#__PURE__*/React.createElement("label", {
     className: "flex items-center gap-2 text-sm text-stone-600"
   }, /*#__PURE__*/React.createElement("input", {
     type: "checkbox",
@@ -12237,11 +12251,11 @@ function PaymentsView({
     size: 14
   }), adding ? 'Cancel' : 'Add payment terms'))), rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "text-sm text-stone-500 bg-stone-50 border border-stone-200 rounded p-4"
-  }, "No payment terms saved yet — import a load PDF on the ", /*#__PURE__*/React.createElement("span", {
+  }, search.trim() ? `No payment terms match "${search.trim()}".` : "No payment terms saved yet — import a load PDF on the ", !search.trim() && /*#__PURE__*/React.createElement("span", {
     className: "font-medium"
-  }, "Loads"), " tab and use ", /*#__PURE__*/React.createElement("span", {
+  }, "Loads"), !search.trim() && " tab and use ", !search.trim() && /*#__PURE__*/React.createElement("span", {
     className: "font-medium"
-  }, "\"Save to Payments tab\""), " once it's parsed.") : /*#__PURE__*/React.createElement("div", {
+  }, "\"Save to Payments tab\""), !search.trim() && " once it's parsed.") : /*#__PURE__*/React.createElement("div", {
     className: "overflow-x-auto"
   }, /*#__PURE__*/React.createElement("table", {
     className: "w-full text-sm"

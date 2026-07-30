@@ -8492,6 +8492,8 @@ function FuelView({
   }, "£/litre"), /*#__PURE__*/React.createElement("th", {
     className: "py-2 pr-3"
   }, "Station"), /*#__PURE__*/React.createElement("th", {
+    className: "py-2 pr-3"
+  }, "Notes"), /*#__PURE__*/React.createElement("th", {
     className: "py-2 w-px"
   }))), /*#__PURE__*/React.createElement("tbody", {
     style: {
@@ -8522,6 +8524,12 @@ function FuelView({
         fontFamily: "'Funnel Sans', sans-serif"
       }
     }, l.station || '—'), /*#__PURE__*/React.createElement("td", {
+      className: "py-3 pr-3 text-xs text-stone-500 max-w-[200px] truncate",
+      style: {
+        fontFamily: "'Funnel Sans', sans-serif"
+      },
+      title: l.notes || ''
+    }, l.notes || '—'), /*#__PURE__*/React.createElement("td", {
       className: "py-3"
     }, /*#__PURE__*/React.createElement("button", {
       onClick: () => deleteFuelLog(l.id),

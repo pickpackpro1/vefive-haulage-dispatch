@@ -8355,14 +8355,39 @@ function FuelView({
 }) {
   const [adding, setAdding] = useState(false);
   const [weeksBack, setWeeksBack] = useState(settings.fuelAvgWeeks || 4);
+  // Scopes the fill-ups table, trend chart, and export — separate from the
+  // rolling-average stat cards above, which always look back N weeks
+  // regardless of what's being browsed/exported here.
+  const [logRange, setLogRange] = useState(() => ({
+    start: minusDaysIso(90),
+    end: todayIsoStr()
+  }));
+  const [vehicleFilter, setVehicleFilter] = useState('');
+  const logRangePresets = useMemo(() => {
+    const today = todayIsoStr();
+    return [{
+      label: 'Last 30d',
+      start: minusDaysIso(30),
+      end: today
+    }, {
+      label: 'Last 90d',
+      start: minusDaysIso(90),
+      end: today
+    }, {
+      label: 'This year',
+      start: `${new Date().getFullYear()}-01-01`,
+      end: today
+    }];
+  }, []);
   const sortedLogs = useMemo(() => [...fuelLogs].sort((a, b) => b.date.localeCompare(a.date)), [fuelLogs]);
+  const filteredLogs = useMemo(() => sortedLogs.filter(l => (!vehicleFilter || l.vehicleId === vehicleFilter) && (!logRange.start || l.date >= logRange.start) && (!logRange.end || l.date <= logRange.end)), [sortedLogs, vehicleFilter, logRange]);
   const stats = useMemo(() => fuelStats(fuelLogs, weeksBack), [fuelLogs, weeksBack]);
   const trendData = useMemo(() => {
-    return [...fuelLogs].filter(l => Number(l.litres) > 0 && Number(l.totalCost) > 0).sort((a, b) => a.date.localeCompare(b.date)).map(l => ({
+    return [...filteredLogs].filter(l => Number(l.litres) > 0 && Number(l.totalCost) > 0).sort((a, b) => a.date.localeCompare(b.date)).map(l => ({
       date: l.date,
       price: Number(l.totalCost) / Number(l.litres)
     }));
-  }, [fuelLogs]);
+  }, [filteredLogs]);
   const currentSettingPrice = settings.fuelPricePerLitre;
   const diffFromSetting = stats?.avgPerLitre != null ? stats.avgPerLitre - currentSettingPrice : null;
   return /*#__PURE__*/React.createElement("div", {
@@ -8464,14 +8489,38 @@ function FuelView({
       r: 3,
       fill: '#b45309'
     }
-  }))))), /*#__PURE__*/React.createElement(Card, null, /*#__PURE__*/React.createElement(SectionTitle, {
+  }))))), /*#__PURE__*/React.createElement(Card, null, /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center justify-between mb-4 flex-wrap gap-3"
+  }, /*#__PURE__*/React.createElement(SectionTitle, {
     icon: Fuel
-  }, "Recent fill-ups"), sortedLogs.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, "Recent fill-ups"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => exportFuelLogsXlsx(filteredLogs, settings.vehicles || []),
+    disabled: filteredLogs.length === 0,
+    className: `text-sm px-3 py-1.5 rounded flex items-center gap-1.5 ${filteredLogs.length === 0 ? 'bg-stone-100 text-stone-400 cursor-not-allowed' : 'bg-white hover:bg-stone-100 border border-stone-300 text-stone-700'}`
+  }, /*#__PURE__*/React.createElement(Download, {
+    size: 14
+  }), " Export Excel")), /*#__PURE__*/React.createElement("div", {
+    className: "flex items-center gap-3 flex-wrap mb-4"
+  }, (settings.vehicles || []).length > 0 && /*#__PURE__*/React.createElement("select", {
+    value: vehicleFilter,
+    onChange: e => setVehicleFilter(e.target.value),
+    className: "bg-white border border-stone-300 rounded px-2 py-1.5 text-sm"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "All vehicles"), settings.vehicles.map(v => /*#__PURE__*/React.createElement("option", {
+    key: v.id,
+    value: v.id
+  }, v.registration ? `${v.name} (${v.registration})` : v.name))), /*#__PURE__*/React.createElement(DateRangePicker, {
+    range: logRange,
+    onChange: setLogRange,
+    presets: logRangePresets,
+    allowAllTime: true
+  })), filteredLogs.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "text-center py-12 text-stone-500 text-sm"
   }, /*#__PURE__*/React.createElement(Fuel, {
     size: 32,
     className: "mx-auto mb-3 text-stone-300"
-  }), /*#__PURE__*/React.createElement("p", null, "No fill-ups logged yet."), /*#__PURE__*/React.createElement("p", {
+  }), sortedLogs.length === 0 ? /*#__PURE__*/React.createElement("p", null, "No fill-ups logged yet.") : /*#__PURE__*/React.createElement("p", null, "No fill-ups match this filter."), sortedLogs.length === 0 && /*#__PURE__*/React.createElement("p", {
     className: "mt-1"
   }, "Log your first one above to start building a rolling average.")) : /*#__PURE__*/React.createElement("div", {
     className: "overflow-x-auto"
@@ -8499,7 +8548,7 @@ function FuelView({
     style: {
       fontFamily: "'JetBrains Mono', monospace"
     }
-  }, sortedLogs.map(l => {
+  }, filteredLogs.map(l => {
     const ppl = Number(l.litres) > 0 ? Number(l.totalCost) / Number(l.litres) : 0;
     const veh = settings.vehicles?.find(v => v.id === l.vehicleId);
     return /*#__PURE__*/React.createElement("tr", {
@@ -12021,6 +12070,35 @@ function exportPaymentsXlsx(paymentTerms) {
   }];
   XLSX.utils.book_append_sheet(wb, ws, 'Payment terms');
   const filename = `vefive-payment-terms-${todayStrLocal()}.xlsx`;
+  XLSX.writeFile(wb, filename);
+  return filename;
+}
+function exportFuelLogsXlsx(logs, vehicles) {
+  const wb = XLSX.utils.book_new();
+  const rows = [['Date', 'Vehicle', 'Litres', 'Total (£)', '£/litre', 'Station', 'Notes']];
+  for (const l of logs || []) {
+    const veh = (vehicles || []).find(v => v.id === l.vehicleId);
+    const ppl = Number(l.litres) > 0 ? Number(l.totalCost) / Number(l.litres) : 0;
+    rows.push([l.date || '', veh ? veh.registration || veh.name : '', Number(l.litres) || 0, Number(l.totalCost) || 0, Math.round(ppl * 1000) / 1000, l.station || '', l.notes || '']);
+  }
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{
+    wch: 12
+  }, {
+    wch: 18
+  }, {
+    wch: 10
+  }, {
+    wch: 12
+  }, {
+    wch: 10
+  }, {
+    wch: 26
+  }, {
+    wch: 30
+  }];
+  XLSX.utils.book_append_sheet(wb, ws, 'Fuel logs');
+  const filename = `vefive-fuel-logs-${todayStrLocal()}.xlsx`;
   XLSX.writeFile(wb, filename);
   return filename;
 }

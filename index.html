@@ -12117,6 +12117,38 @@ function PaymentsView({
   const [showPaid, setShowPaid] = useState(false);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState('');
+  const [customerFilter, setCustomerFilter] = useState('');
+  // Defaults wide open (not "today backwards" like Fuel/History) — due dates
+  // are forward-looking, so a backward-only default would hide upcoming
+  // payments. The "All" preset covers 1970–2999 so it reads as a normal
+  // active preset button rather than a permanent "Custom" label.
+  const dueRangePresets = useMemo(() => {
+    const today = todayIsoStr();
+    return [{
+      label: 'All',
+      start: '1970-01-01',
+      end: '2999-12-31'
+    }, {
+      label: 'Overdue',
+      start: '1970-01-01',
+      end: minusDaysIso(1)
+    }, {
+      label: 'Next 30 days',
+      start: today,
+      end: minusDaysIso(-30)
+    }, {
+      label: 'Next 90 days',
+      start: today,
+      end: minusDaysIso(-90)
+    }];
+  }, []);
+  const [dueRange, setDueRange] = useState(dueRangePresets[0]);
+  const customerOptions = useMemo(() => {
+    const names = new Set();
+    for (const j of jobs || []) if (j.customer) names.add(j.customer);
+    for (const p of paymentTerms || []) if (p.customerName) names.add(p.customerName);
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [jobs, paymentTerms]);
   // Every non-cancelled, non-dismissed job gets a row here, not just ones
   // that already have a saved payment record — jobs without one get a
   // "virtual" row built straight from the job, so a due date can be set on
@@ -12163,12 +12195,17 @@ function PaymentsView({
     const withStatus = [...fromJobs, ...orphanRecords];
     const paidFiltered = showPaid ? withStatus : withStatus.filter(r => !r.p.paid);
     const term = search.trim().toUpperCase();
-    const visible = term ? paidFiltered.filter(r => (r.p.reference || r.p.loadId || '').toUpperCase().includes(term)) : paidFiltered;
+    const searchFiltered = term ? paidFiltered.filter(r => (r.p.reference || r.p.loadId || '').toUpperCase().includes(term)) : paidFiltered;
+    const customerFiltered = customerFilter ? searchFiltered.filter(r => (r.p.customerName || '') === customerFilter) : searchFiltered;
+    // A row with no due date yet (nothing to filter by) is always kept —
+    // otherwise picking "Overdue" or "Next 30 days" would silently hide jobs
+    // that just haven't had terms set, instead of only narrowing dated ones.
+    const visible = customerFiltered.filter(r => !r.p.dueDate || (r.p.dueDate >= dueRange.start && r.p.dueDate <= dueRange.end));
     return visible.sort((a, b) => {
       if (a.p.paid !== b.p.paid) return a.p.paid ? 1 : -1;
       return (a.p.dueDate || '9999-99-99').localeCompare(b.p.dueDate || '9999-99-99');
     });
-  }, [jobs, paymentTerms, dismissedPaymentJobs, showPaid, search]);
+  }, [jobs, paymentTerms, dismissedPaymentJobs, showPaid, search, customerFilter, dueRange]);
   // Persists a virtual (job-only) row for the first time on edit; updates the
   // real record otherwise.
   const ensureAndUpdate = (p, patch) => {
@@ -12228,6 +12265,7 @@ function PaymentsView({
   const overdueCount = unpaid.filter(p => paymentStatus(p).key === 'overdue' || paymentStatus(p).key === 'today').length;
   const dueSoonCount = unpaid.filter(p => paymentStatus(p).key === 'soon').length;
   const chartData = useMemo(() => paymentsChartData(unpaid), [unpaid]);
+  const hasActiveFilter = !!(search.trim() || customerFilter || dueRange.start !== dueRangePresets[0].start || dueRange.end !== dueRangePresets[0].end);
   return /*#__PURE__*/React.createElement("div", {
     className: "space-y-6"
   }, /*#__PURE__*/React.createElement("div", {
@@ -12317,7 +12355,16 @@ function PaymentsView({
     onChange: e => setSearch(e.target.value),
     placeholder: "Search by reference…",
     className: "pl-8 pr-3 py-1.5 text-sm border border-stone-300 rounded w-44 focus:outline-none focus:ring-1 focus:ring-amber-600"
-  })), /*#__PURE__*/React.createElement("label", {
+  })), customerOptions.length > 0 && /*#__PURE__*/React.createElement("select", {
+    value: customerFilter,
+    onChange: e => setCustomerFilter(e.target.value),
+    className: "bg-white border border-stone-300 rounded px-2 py-1.5 text-sm"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "All customers"), customerOptions.map(name => /*#__PURE__*/React.createElement("option", {
+    key: name,
+    value: name
+  }, name))), /*#__PURE__*/React.createElement("label", {
     className: "flex items-center gap-2 text-sm text-stone-600"
   }, /*#__PURE__*/React.createElement("input", {
     type: "checkbox",
@@ -12325,9 +12372,9 @@ function PaymentsView({
     onChange: e => setShowPaid(e.target.checked),
     className: "accent-amber-700 w-4 h-4"
   }), "Show paid"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => exportPaymentsXlsx(paymentTerms),
-    disabled: (paymentTerms || []).length === 0,
-    className: `text-sm px-3 py-1.5 rounded flex items-center gap-1.5 ${(paymentTerms || []).length === 0 ? 'bg-stone-100 text-stone-400 cursor-not-allowed' : 'bg-white hover:bg-stone-100 border border-stone-300 text-stone-700'}`
+    onClick: () => exportPaymentsXlsx(rows.map(r => r.p)),
+    disabled: rows.length === 0,
+    className: `text-sm px-3 py-1.5 rounded flex items-center gap-1.5 ${rows.length === 0 ? 'bg-stone-100 text-stone-400 cursor-not-allowed' : 'bg-white hover:bg-stone-100 border border-stone-300 text-stone-700'}`
   }, /*#__PURE__*/React.createElement(Download, {
     size: 14
   }), " Export Excel"), /*#__PURE__*/React.createElement("button", {
@@ -12335,13 +12382,21 @@ function PaymentsView({
     className: "bg-amber-700 hover:bg-amber-800 text-white text-sm px-3 py-1.5 rounded flex items-center gap-1.5"
   }, /*#__PURE__*/React.createElement(Plus, {
     size: 14
-  }), adding ? 'Cancel' : 'Add payment terms'))), rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }), adding ? 'Cancel' : 'Add payment terms'))), /*#__PURE__*/React.createElement("div", {
+    className: "mb-4"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "text-xs text-stone-500 uppercase tracking-wider mb-1.5"
+  }, "Due date"), /*#__PURE__*/React.createElement(DateRangePicker, {
+    range: dueRange,
+    onChange: setDueRange,
+    presets: dueRangePresets
+  })), rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "text-sm text-stone-500 bg-stone-50 border border-stone-200 rounded p-4"
-  }, search.trim() ? `No payment terms match "${search.trim()}".` : "No payment terms saved yet — import a load PDF on the ", !search.trim() && /*#__PURE__*/React.createElement("span", {
+  }, hasActiveFilter ? "No payment terms match this filter." : "No payment terms saved yet — import a load PDF on the ", !hasActiveFilter && /*#__PURE__*/React.createElement("span", {
     className: "font-medium"
-  }, "Loads"), !search.trim() && " tab and use ", !search.trim() && /*#__PURE__*/React.createElement("span", {
+  }, "Loads"), !hasActiveFilter && " tab and use ", !hasActiveFilter && /*#__PURE__*/React.createElement("span", {
     className: "font-medium"
-  }, "\"Save to Payments tab\""), !search.trim() && " once it's parsed.") : /*#__PURE__*/React.createElement("div", {
+  }, "\"Save to Payments tab\""), !hasActiveFilter && " once it's parsed.") : /*#__PURE__*/React.createElement("div", {
     className: "overflow-x-auto"
   }, /*#__PURE__*/React.createElement("table", {
     className: "w-full text-sm"

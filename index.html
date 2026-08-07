@@ -193,6 +193,10 @@ window.addEventListener('unhandledrejection', function (e) {
 
   function onAuthed(user) {
     currentUser = user;
+    // Exposed so the app's Realtime subscription can tell its own writes'
+    // echoes apart from genuine updates from someone else — see the
+    // app_data_sync effect for why that distinction matters.
+    window.__vefiveUserId = user.id;
     authed = true;
     if (localStorage.getItem(PASSCODE_STORAGE_KEY) === '1') {
       maybeStart();
@@ -3257,14 +3261,28 @@ function computeCosts(job, settings, drivers) {
   const vqJobCharge = vqLoaded >= vqBoundary ? vqLoaded * vqRate : vqBase + vqLoaded * vqShortRate;
   const vqPosCharge = vqPos <= (Number(s.positioningFreeThreshold) || 0) ? 0 : vqPos * (Number(s.positioningRate) || 0);
   const vqRetCharge = vqRet * (Number(s.returnRate) || 0);
-  // Waiting time: gap between delivery and end time; the part over the free threshold is charged.
+  // Waiting time: gap between start and pickup time (loading), and between
+  // delivery and end time (unloading) — each site gets its own free
+  // allowance, same as the other, rather than pooling one allowance across
+  // both stops (which would quietly halve the delivery-only allowance for
+  // jobs that already had waiting there before pickup waiting existed).
+  const vqStartT = parseHHMM(job.startTime);
+  const vqPickupT = parseHHMM(job.pickupTime);
   const vqDelT = parseHHMM(job.deliveryTime);
   const vqEndT = parseHHMM(job.endTime);
-  const waitingHours = vqDelT != null && vqEndT != null && vqEndT > vqDelT ? vqEndT - vqDelT : 0;
+  const pickupWaitingHours = vqStartT != null && vqPickupT != null && vqPickupT > vqStartT ? vqPickupT - vqStartT : 0;
+  const deliveryWaitingHours = vqDelT != null && vqEndT != null && vqEndT > vqDelT ? vqEndT - vqDelT : 0;
   const waitingFreeH = Number(s.waitingFreeHours) || 0;
-  const chargeableWaiting = Math.max(0, waitingHours - waitingFreeH);
+  const pickupChargeableWaiting = Math.max(0, pickupWaitingHours - waitingFreeH);
+  const deliveryChargeableWaiting = Math.max(0, deliveryWaitingHours - waitingFreeH);
+  const chargeableWaiting = pickupChargeableWaiting + deliveryChargeableWaiting;
+  const waitingHours = pickupWaitingHours + deliveryWaitingHours;
   const waitingCharge = chargeableWaiting * (Number(s.waitingRate) || 0);
-  const waitingFlag = waitingHours > waitingFreeH + 1e-9;
+  const pickupWaitingCharge = pickupChargeableWaiting * (Number(s.waitingRate) || 0);
+  const deliveryWaitingCharge = deliveryChargeableWaiting * (Number(s.waitingRate) || 0);
+  const pickupWaitingFlag = pickupWaitingHours > waitingFreeH + 1e-9;
+  const deliveryWaitingFlag = deliveryWaitingHours > waitingFreeH + 1e-9;
+  const waitingFlag = pickupWaitingFlag || deliveryWaitingFlag;
   const vefiveQuote = Math.max(vqBase, vqJobCharge + vqPosCharge + vqRetCharge + waitingCharge);
   const vefiveQuoteBand = vqLoaded >= vqBoundary ? 'long' : 'short';
   const vefiveShortRate = vqShortRate;
@@ -3313,6 +3331,12 @@ function computeCosts(job, settings, drivers) {
     waitingHours,
     waitingCharge,
     waitingFlag,
+    pickupWaitingHours,
+    pickupWaitingCharge,
+    pickupWaitingFlag,
+    deliveryWaitingHours,
+    deliveryWaitingCharge,
+    deliveryWaitingFlag,
     emptyScenarioCost,
     emptyScenarioProfit,
     backloadUplift,
@@ -4262,6 +4286,14 @@ function HaulageDispatchDashboard() {
     }, payload => {
       const row = payload.new;
       if (!row || !row.key || row.value == null) return;
+      // Skip echoes of our own writes. The content-equality check above
+      // was meant to catch this, but it fails during active typing: by the
+      // time our own echo comes back over the websocket, local state has
+      // already moved past it (more keystrokes happened), so the check
+      // sees a "different" value and applies the stale echo — snapping the
+      // field back mid-typing. Comparing updated_by avoids ever touching
+      // local state for our own writes in the first place.
+      if (row.updated_by && window.__vefiveUserId && row.updated_by === window.__vefiveUserId) return;
       const setter = setters[row.key];
       if (setter) {
         try {
@@ -5315,12 +5347,17 @@ function Calculator({
     type: "time",
     value: job.endTime,
     onChange: v => upd('endTime', v)
-  })), costs.waitingHours > 0 && /*#__PURE__*/React.createElement("div", {
-    className: `mt-3 text-xs px-2 py-1.5 rounded border flex items-start gap-1.5 ${costs.waitingFlag ? 'bg-red-50 border-red-200 text-red-800' : 'bg-stone-50 border-stone-200 text-stone-600'}`
-  }, /*#__PURE__*/React.createElement(costs.waitingFlag ? AlertCircle : Clock, {
+  })), costs.pickupWaitingHours > 0 && /*#__PURE__*/React.createElement("div", {
+    className: `mt-3 text-xs px-2 py-1.5 rounded border flex items-start gap-1.5 ${costs.pickupWaitingFlag ? 'bg-red-50 border-red-200 text-red-800' : 'bg-stone-50 border-stone-200 text-stone-600'}`
+  }, /*#__PURE__*/React.createElement(costs.pickupWaitingFlag ? AlertCircle : Clock, {
     size: 13,
     className: "mt-0.5 flex-shrink-0"
-  }), costs.waitingFlag ? "Delivery → end is " + fmtHoursMins(costs.waitingHours * 3600) + ", over the " + (Number(settings.waitingFreeHours) || 0) + "h limit — +" + fmtGBP(costs.waitingCharge) + " waiting (£" + (Number(settings.waitingRate) || 0) + "/hr) added to the Vefive quote." : "Delivery → end is " + fmtHoursMins(costs.waitingHours * 3600) + ", within the " + (Number(settings.waitingFreeHours) || 0) + "h limit — no waiting charge.")), /*#__PURE__*/React.createElement(Card, null, /*#__PURE__*/React.createElement(SectionTitle, {
+  }), costs.pickupWaitingFlag ? "Start → pickup is " + fmtHoursMins(costs.pickupWaitingHours * 3600) + ", over the " + (Number(settings.waitingFreeHours) || 0) + "h limit — +" + fmtGBP(costs.pickupWaitingCharge) + " waiting (£" + (Number(settings.waitingRate) || 0) + "/hr) added to the Vefive quote." : "Start → pickup is " + fmtHoursMins(costs.pickupWaitingHours * 3600) + ", within the " + (Number(settings.waitingFreeHours) || 0) + "h limit — no waiting charge."), costs.deliveryWaitingHours > 0 && /*#__PURE__*/React.createElement("div", {
+    className: `mt-3 text-xs px-2 py-1.5 rounded border flex items-start gap-1.5 ${costs.deliveryWaitingFlag ? 'bg-red-50 border-red-200 text-red-800' : 'bg-stone-50 border-stone-200 text-stone-600'}`
+  }, /*#__PURE__*/React.createElement(costs.deliveryWaitingFlag ? AlertCircle : Clock, {
+    size: 13,
+    className: "mt-0.5 flex-shrink-0"
+  }), costs.deliveryWaitingFlag ? "Delivery → end is " + fmtHoursMins(costs.deliveryWaitingHours * 3600) + ", over the " + (Number(settings.waitingFreeHours) || 0) + "h limit — +" + fmtGBP(costs.deliveryWaitingCharge) + " waiting (£" + (Number(settings.waitingRate) || 0) + "/hr) added to the Vefive quote." : "Delivery → end is " + fmtHoursMins(costs.deliveryWaitingHours * 3600) + ", within the " + (Number(settings.waitingFreeHours) || 0) + "h limit — no waiting charge.")), /*#__PURE__*/React.createElement(Card, null, /*#__PURE__*/React.createElement(SectionTitle, {
     icon: Receipt
   }, "Quote"), /*#__PURE__*/React.createElement("div", {
     className: "grid sm:grid-cols-2 gap-4 items-end"

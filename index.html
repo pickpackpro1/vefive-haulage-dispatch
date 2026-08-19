@@ -3449,14 +3449,19 @@ function fuelStats(fuelLogs, weeksBack = 4) {
     avgPerLitre: totalLitres > 0 ? totalCost / totalLitres : null
   };
 }
-function exportJobsToCsv(jobs, customers, settings, drivers) {
-  const headers = ['Date', 'Time', 'Reference', 'Customer', 'Source', 'Status', 'Vehicle', 'Driver', 'Pickup', 'Delivery', 'Pos miles', 'Loaded miles', 'Return miles', 'Total miles', 'Customer rate', 'Total cost', 'Profit', 'Margin %', 'Has backload', 'BL ref', 'BL revenue', 'BL pickup', 'BL delivery', 'Notes'];
+function exportJobsToCsv(jobs, customers, settings, drivers, paymentTerms) {
+  const headers = ['Date', 'Time', 'Reference', 'Customer', 'Source', 'Status', 'Vehicle', 'Driver', 'Pickup', 'Delivery', 'Pos miles', 'Loaded miles', 'Return miles', 'Total miles', 'Customer rate', 'Payment terms', 'Due date', 'Total cost', 'Profit', 'Margin %', 'Has backload', 'BL ref', 'BL revenue', 'BL pickup', 'BL delivery', 'Notes'];
   const rows = jobs.map(j => {
     const c = computeCosts(j, settings, drivers);
     const cust = customers.find(cu => cu.id === j.customerId);
     const veh = settings.vehicles?.find(v => v.id === j.vehicleId);
     const drv = (drivers || []).find(d => d.id === j.driverId);
-    return [j.date, j.scheduledTime || '', j.reference || '', cust?.name || j.customer || '', j.source || '', statusMeta(j.status || 'booked').label, veh ? `${veh.name}${veh.registration ? ' (' + veh.registration + ')' : ''}` : '', drv?.name || '', j.pickupLocation || '', j.deliveryLocation || '', j.positioningMiles || 0, j.loadedMiles || 0, j.returnMiles || 0, c.totalMiles, j.customerRate || 0, c.totalCost.toFixed(2), c.profit.toFixed(2), Number.isFinite(c.margin) ? c.margin.toFixed(1) : '', c.hasBackload ? 'Y' : 'N', c.hasBackload ? j.backload.reference || '' : '', c.hasBackload ? j.backload.customerRate || 0 : '', c.hasBackload ? j.backload.pickupLocation || '' : '', c.hasBackload ? j.backload.deliveryLocation || '' : '', (j.notes || '').replace(/\n/g, ' ')];
+    // Match this job to its payment record the same way the Payments tab
+    // does: sourceJobId first, falling back to reference/loadId for
+    // records that haven't been linked yet.
+    const ref = (j.reference || '').trim().toUpperCase();
+    const pay = (paymentTerms || []).find(p => p.sourceJobId === j.id) || (ref && (paymentTerms || []).find(p => (p.loadId || p.reference || '').trim().toUpperCase() === ref));
+    return [j.date, j.scheduledTime || '', j.reference || '', cust?.name || j.customer || '', j.source || '', statusMeta(j.status || 'booked').label, veh ? `${veh.name}${veh.registration ? ' (' + veh.registration + ')' : ''}` : '', drv?.name || '', j.pickupLocation || '', j.deliveryLocation || '', j.positioningMiles || 0, j.loadedMiles || 0, j.returnMiles || 0, c.totalMiles, j.customerRate || 0, pay?.paymentTermsRaw || j.paymentTermsRaw || '', pay?.dueDate || '', c.totalCost.toFixed(2), c.profit.toFixed(2), Number.isFinite(c.margin) ? c.margin.toFixed(1) : '', c.hasBackload ? 'Y' : 'N', c.hasBackload ? j.backload.reference || '' : '', c.hasBackload ? j.backload.customerRate || 0 : '', c.hasBackload ? j.backload.pickupLocation || '' : '', c.hasBackload ? j.backload.deliveryLocation || '' : '', (j.notes || '').replace(/\n/g, ' ')];
   });
   const csv = [headers, ...rows].map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob([csv], {
@@ -4224,35 +4229,73 @@ function HaulageDispatchDashboard() {
       }
     })();
   }, []);
+  // Timestamps the last local edit per key. The Realtime handler below uses
+  // this to hold off applying incoming updates for a key that's actively
+  // being typed into — closes the gap the updated_by check alone leaves
+  // open: a genuinely different device's unrelated settings change landing
+  // mid-keystroke would otherwise still overwrite whatever you just typed,
+  // since these keys are saved as one whole object rather than merged
+  // field-by-field.
+  const lastLocalWriteRef = useRef({});
   useEffect(() => {
-    if (loadOk.settings) window.storage.set('settings', JSON.stringify(settings)).catch(() => {});
+    if (loadOk.settings) {
+      lastLocalWriteRef.current.settings = Date.now();
+      window.storage.set('settings', JSON.stringify(settings)).catch(() => {});
+    }
   }, [settings, loadOk.settings]);
   useEffect(() => {
-    if (loadOk.jobs) window.storage.set('jobs', JSON.stringify(jobs)).catch(() => {});
+    if (loadOk.jobs) {
+      lastLocalWriteRef.current.jobs = Date.now();
+      window.storage.set('jobs', JSON.stringify(jobs)).catch(() => {});
+    }
   }, [jobs, loadOk.jobs]);
   useEffect(() => {
-    if (loadOk.customers) window.storage.set('customers', JSON.stringify(customers)).catch(() => {});
+    if (loadOk.customers) {
+      lastLocalWriteRef.current.customers = Date.now();
+      window.storage.set('customers', JSON.stringify(customers)).catch(() => {});
+    }
   }, [customers, loadOk.customers]);
   useEffect(() => {
-    if (loadOk.fuelLogs) window.storage.set('fuelLogs', JSON.stringify(fuelLogs)).catch(() => {});
+    if (loadOk.fuelLogs) {
+      lastLocalWriteRef.current.fuelLogs = Date.now();
+      window.storage.set('fuelLogs', JSON.stringify(fuelLogs)).catch(() => {});
+    }
   }, [fuelLogs, loadOk.fuelLogs]);
   useEffect(() => {
-    if (loadOk.drivers) window.storage.set('drivers', JSON.stringify(drivers)).catch(() => {});
+    if (loadOk.drivers) {
+      lastLocalWriteRef.current.drivers = Date.now();
+      window.storage.set('drivers', JSON.stringify(drivers)).catch(() => {});
+    }
   }, [drivers, loadOk.drivers]);
   useEffect(() => {
-    if (loadOk.driverDayLogs) window.storage.set('driverDayLogs', JSON.stringify(driverDayLogs)).catch(() => {});
+    if (loadOk.driverDayLogs) {
+      lastLocalWriteRef.current.driverDayLogs = Date.now();
+      window.storage.set('driverDayLogs', JSON.stringify(driverDayLogs)).catch(() => {});
+    }
   }, [driverDayLogs, loadOk.driverDayLogs]);
   useEffect(() => {
-    if (loadOk.expenses) window.storage.set('expenses', JSON.stringify(expenses)).catch(() => {});
+    if (loadOk.expenses) {
+      lastLocalWriteRef.current.expenses = Date.now();
+      window.storage.set('expenses', JSON.stringify(expenses)).catch(() => {});
+    }
   }, [expenses, loadOk.expenses]);
   useEffect(() => {
-    if (loadOk.paymentTerms) window.storage.set('paymentTerms', JSON.stringify(paymentTerms)).catch(() => {});
+    if (loadOk.paymentTerms) {
+      lastLocalWriteRef.current.paymentTerms = Date.now();
+      window.storage.set('paymentTerms', JSON.stringify(paymentTerms)).catch(() => {});
+    }
   }, [paymentTerms, loadOk.paymentTerms]);
   useEffect(() => {
-    if (loadOk.dismissedPaymentJobs) window.storage.set('dismissedPaymentJobs', JSON.stringify(dismissedPaymentJobs)).catch(() => {});
+    if (loadOk.dismissedPaymentJobs) {
+      lastLocalWriteRef.current.dismissedPaymentJobs = Date.now();
+      window.storage.set('dismissedPaymentJobs', JSON.stringify(dismissedPaymentJobs)).catch(() => {});
+    }
   }, [dismissedPaymentJobs, loadOk.dismissedPaymentJobs]);
   useEffect(() => {
-    if (loadOk.checkinSettings) window.storage.set('checkinSettings', JSON.stringify(checkinSettings)).catch(() => {});
+    if (loadOk.checkinSettings) {
+      lastLocalWriteRef.current.checkinSettings = Date.now();
+      window.storage.set('checkinSettings', JSON.stringify(checkinSettings)).catch(() => {});
+    }
   }, [checkinSettings, loadOk.checkinSettings]);
 
   // Live sync: pushes changes from other tabs/devices the moment they save,
@@ -4294,6 +4337,14 @@ function HaulageDispatchDashboard() {
       // field back mid-typing. Comparing updated_by avoids ever touching
       // local state for our own writes in the first place.
       if (row.updated_by && window.__vefiveUserId && row.updated_by === window.__vefiveUserId) return;
+      // Also hold off if THIS key was edited locally within the last couple
+      // of seconds, regardless of who wrote the incoming update — covers a
+      // different device's unrelated change to the same shared object (e.g.
+      // someone else editing a different setting) landing mid-typing. Our
+      // own next save fires moments later anyway, so this only delays
+      // convergence briefly rather than losing the remote update.
+      const lastLocal = lastLocalWriteRef.current[row.key] || 0;
+      if (Date.now() - lastLocal < 2500) return;
       const setter = setters[row.key];
       if (setter) {
         try {
@@ -4837,6 +4888,7 @@ function HaulageDispatchDashboard() {
     settings: settings,
     customers: customers,
     drivers: drivers,
+    paymentTerms: paymentTerms,
     onEdit: editJob,
     onDelete: deleteJob,
     onDuplicate: duplicateJob,
@@ -10989,6 +11041,7 @@ function HistoryView({
   settings,
   customers,
   drivers,
+  paymentTerms,
   onEdit,
   onDelete,
   onDuplicate,
@@ -11101,7 +11154,7 @@ function HistoryView({
     onChange: setRange,
     allowAllTime: true
   }), /*#__PURE__*/React.createElement("button", {
-    onClick: () => exportJobsToCsv(filteredJobs, customers, settings, drivers),
+    onClick: () => exportJobsToCsv(filteredJobs, customers, settings, drivers, paymentTerms),
     className: "bg-white hover:bg-stone-100 border border-stone-300 text-stone-700 px-3 py-1.5 rounded text-sm flex items-center gap-1.5"
   }, /*#__PURE__*/React.createElement(Download, {
     size: 14
@@ -12157,17 +12210,19 @@ function PaymentsView({
   const [customerFilter, setCustomerFilter] = useState('');
   // Defaults wide open (not "today backwards" like Fuel/History) — due dates
   // are forward-looking, so a backward-only default would hide upcoming
-  // payments. The "All" preset covers 1970–2999 so it reads as a normal
-  // active preset button rather than a permanent "Custom" label.
+  // payments. Anchored to the current year rather than 1970/2999 so it
+  // reads as a normal active preset button (and sensible starting point if
+  // you open Custom from it) instead of absurd placeholder years.
   const dueRangePresets = useMemo(() => {
     const today = todayIsoStr();
+    const thisYear = new Date().getFullYear();
     return [{
       label: 'All',
-      start: '1970-01-01',
-      end: '2999-12-31'
+      start: `${thisYear}-01-01`,
+      end: `${thisYear + 3}-12-31`
     }, {
       label: 'Overdue',
-      start: '1970-01-01',
+      start: `${thisYear}-01-01`,
       end: minusDaysIso(1)
     }, {
       label: 'Next 30 days',

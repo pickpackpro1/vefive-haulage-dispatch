@@ -769,6 +769,7 @@ const DEFAULT_SETTINGS = {
   mpg: 8.5,
   maintenancePencePerMile: 18,
   driverDailyRate: 160,
+  driverHalfDayRate: 80,
   driverDailyHourLimit: 10,
   driverOvertimeEnabled: true,
   driverOvertimeRate: 20,
@@ -944,6 +945,7 @@ const blankDriverDayLog = () => ({
   driverId: '',
   date: '',
   hours: 0,
+  halfDay: false,
   notes: '',
   updatedAt: '',
   // Set only when this row came from the GPS Check-In page rather than
@@ -1418,9 +1420,17 @@ function driverPayrollConfig(driver, settings) {
     overtimeEnabled: !!settings.driverOvertimeEnabled
   };
 }
-function driverDayPay(driver, hours, settings) {
+function driverDayPay(driver, hours, settings, halfDay) {
   const h = Number(hours) || 0;
   if (h <= 0) return 0;
+  if (halfDay) {
+    // Half-day: flat half-day rate (default £80), no overtime. A per-driver
+    // daily-rate override is halved so custom rates stay proportional.
+    const ov = driver && driver.dailyRateOverride;
+    if (ov !== '' && ov != null && Number.isFinite(Number(ov))) return Number(ov) / 2;
+    const hd = Number(settings.driverHalfDayRate);
+    return Number.isFinite(hd) && hd > 0 ? hd : (Number(settings.driverDailyRate) || 0) / 2;
+  }
   const {
     dailyRate,
     dailyHourLimit,
@@ -1431,7 +1441,7 @@ function driverDayPay(driver, hours, settings) {
   return dailyRate + (h - dailyHourLimit) * overtimeRate;
 }
 function driverPayrollForLogs(driver, logs, settings) {
-  return (logs || []).reduce((sum, log) => sum + driverDayPay(driver, log.hours, settings), 0);
+  return (logs || []).reduce((sum, log) => sum + driverDayPay(driver, log.hours, settings, log.halfDay), 0);
 }
 /* --- Calculator-only driver pay estimate ---
    A simple hours × £/hr figure for the job form, editable per driver
@@ -1452,7 +1462,7 @@ function totalDriverPayrollForRange(driverDayLogs, drivers, settings, start, end
   for (const log of driverDayLogs || []) {
     if (log.date < start || log.date > end) continue;
     const driver = (drivers || []).find(d => d.id === log.driverId);
-    total += driverDayPay(driver, log.hours, settings);
+    total += driverDayPay(driver, log.hours, settings, log.halfDay);
   }
   return total;
 }
@@ -1466,7 +1476,7 @@ function computeDriverPayrollBreakdown(driverDayLogs, drivers, settings, start, 
     const hours = Number(log.hours || 0);
     if (hours <= 0) continue;
     const driver = (drivers || []).find(d => d.id === log.driverId);
-    const pay = driverDayPay(driver, hours, settings);
+    const pay = driverDayPay(driver, hours, settings, log.halfDay);
     const key = log.driverId || '—';
     const agg = map.get(key) || {
       name: driver?.name || '— Unknown driver —',
@@ -4702,6 +4712,14 @@ function HaulageDispatchDashboard() {
       }]);
     }
   };
+  // Flag/unflag a logged day as a half-day (flat half-day rate, no overtime).
+  const setDriverDayHalf = (driverId, date, half) => {
+    setDriverDayLogs(driverDayLogs.map(l => l.driverId === driverId && l.date === date ? {
+      ...l,
+      halfDay: !!half,
+      updatedAt: new Date().toISOString()
+    } : l));
+  };
   const addFuelLog = log => {
     setFuelLogs([...fuelLogs, {
       ...log,
@@ -4931,6 +4949,7 @@ function HaulageDispatchDashboard() {
     customers: customers,
     driverDayLogs: driverDayLogs,
     setDriverDayHours: setDriverDayHours,
+    setDriverDayHalf: setDriverDayHalf,
     saveDriver: saveDriver,
     deleteDriver: deleteDriver,
     onEditJob: editJob,
@@ -9698,7 +9717,7 @@ function JobBreakdownRow({
   const vehicle = settings.vehicles?.find(v => v.id === job.vehicleId);
   const driver = (drivers || []).find(d => d.id === job.driverId);
   const dayLog = job.driverId ? (driverDayLogs || []).find(l => l.driverId === job.driverId && l.date === job.date) : null;
-  const dayPay = dayLog ? driverDayPay(driver, dayLog.hours, settings) : null;
+  const dayPay = dayLog ? driverDayPay(driver, dayLog.hours, settings, dayLog.halfDay) : null;
   const matchingFuel = job.vehicleId ? (fuelLogs || []).filter(l => l.vehicleId === job.vehicleId && l.date === job.date && Number(l.totalCost) > 0) : [];
   const vehicleLabel = vehicle ? `${vehicle.name}${vehicle.registration ? ` (${vehicle.registration})` : ''}` : '— No vehicle assigned —';
 
@@ -10046,7 +10065,7 @@ function computePnL({
   for (const log of driverDayLogs) {
     if (log.date < range.start || log.date > range.end) continue;
     const driver = drivers.find(d => d.id === log.driverId);
-    actLabour += driverDayPay(driver, log.hours, settings);
+    actLabour += driverDayPay(driver, log.hours, settings, log.halfDay);
   }
   // Also include any explicit driver_wages expense entries (e.g. agency invoices)
   actLabour += directExpensesByCategory.get('driver_wages') || 0;
@@ -10787,6 +10806,15 @@ function ExpensesView({
     key: g.key,
     value: g.key
   }, g.label))), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      exportExpensesXlsx(filtered, rangeLabel);
+      setToast && setToast('Expenses exported to Excel');
+    },
+    disabled: filtered.length === 0,
+    className: `text-sm px-3 py-1.5 rounded flex items-center gap-1.5 ${filtered.length === 0 ? 'bg-stone-100 text-stone-400 cursor-not-allowed' : 'bg-white hover:bg-stone-100 border border-stone-300 text-stone-700'}`
+  }, /*#__PURE__*/React.createElement(Download, {
+    size: 14
+  }), " Export Excel"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setAdding(true),
     className: "bg-amber-700 hover:bg-amber-800 text-white text-sm px-3 py-1.5 rounded flex items-center gap-1.5"
   }, /*#__PURE__*/React.createElement(Plus, {
@@ -12163,6 +12191,46 @@ function exportPaymentsXlsx(paymentTerms) {
   XLSX.writeFile(wb, filename);
   return filename;
 }
+function exportExpensesXlsx(expenses, rangeLabel) {
+  const wb = XLSX.utils.book_new();
+  const rows = [['Date', 'Group', 'Category', 'Vendor', 'Description', 'Net (£)', 'VAT (£)', 'Gross (£)', 'Notes']];
+  let net = 0,
+    vat = 0;
+  for (const e of expenses || []) {
+    const meta = expenseCategoryMeta(e.category);
+    const n = Number(e.amount) || 0;
+    const v = Number(e.vat) || 0;
+    net += n;
+    vat += v;
+    rows.push([e.date || '', meta.group || '', meta.label || e.category || '', e.vendor || '', e.description || '', n, v, Math.round((n + v) * 100) / 100, (e.notes || '').replace(/\n/g, ' ')]);
+  }
+  rows.push([]);
+  rows.push(['TOTAL', '', '', '', '', Math.round(net * 100) / 100, Math.round(vat * 100) / 100, Math.round((net + vat) * 100) / 100, '']);
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{
+    wch: 12
+  }, {
+    wch: 12
+  }, {
+    wch: 24
+  }, {
+    wch: 22
+  }, {
+    wch: 34
+  }, {
+    wch: 12
+  }, {
+    wch: 12
+  }, {
+    wch: 12
+  }, {
+    wch: 30
+  }];
+  XLSX.utils.book_append_sheet(wb, ws, 'Expenses');
+  const filename = `vefive-expenses-${todayStrLocal()}.xlsx`;
+  XLSX.writeFile(wb, filename);
+  return filename;
+}
 function exportFuelLogsXlsx(logs, vehicles) {
   const wb = XLSX.utils.book_new();
   const rows = [['Date', 'Vehicle', 'Litres', 'Total (£)', '£/litre', 'Station', 'Notes']];
@@ -13140,6 +13208,13 @@ function SettingsView({
     step: "0.01",
     value: settings.driverDailyRate,
     onChange: v => upd('driverDailyRate', Number(v))
+  }), /*#__PURE__*/React.createElement(Field, {
+    label: "Half-day pay amount (£)",
+    type: "number",
+    step: "0.01",
+    value: settings.driverHalfDayRate ?? 80,
+    onChange: v => upd('driverHalfDayRate', Number(v)),
+    hint: "Used when a logged day is marked 'Half day' on the Drivers tab (no overtime)"
   }), /*#__PURE__*/React.createElement(Field, {
     label: "Daily hour limit",
     type: "number",
@@ -14422,6 +14497,7 @@ function DriversView({
   customers,
   driverDayLogs,
   setDriverDayHours,
+  setDriverDayHalf,
   saveDriver,
   deleteDriver,
   onEditJob,
@@ -14529,6 +14605,7 @@ function DriversView({
     customers: customers,
     driverDayLogs: driverDayLogs,
     setDriverDayHours: setDriverDayHours,
+    setDriverDayHalf: setDriverDayHalf,
     week: week,
     onEdit: () => setEditing(d),
     onDelete: () => deleteDriver(d.id),
@@ -14611,7 +14688,9 @@ function DayHoursCell({
   maxDay,
   dayLabel,
   driverId,
-  setDriverDayHours
+  halfDay,
+  setDriverDayHours,
+  setDriverDayHalf
 }) {
   // Editable cell for one day. Local state buffers the input until blur so the
   // user can type freely. On blur (or Enter) we commit through setDriverDayHours.
@@ -14675,7 +14754,16 @@ function DayHoursCell({
     style: {
       fontFamily: "'JetBrains Mono', monospace"
     }
-  }));
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    disabled: !(hours > 0),
+    onClick: () => setDriverDayHalf && setDriverDayHalf(driverId, iso, !halfDay),
+    title: halfDay ? 'Half-day pay applied — click to switch back to full day' : 'Pay this day as a half-day',
+    className: `w-full mt-1 rounded text-[9px] uppercase tracking-wider py-0.5 border ${halfDay ? 'bg-amber-600 border-amber-600 text-white' : 'bg-white border-stone-200 text-stone-400'} ${hours > 0 ? 'hover:border-amber-600' : 'opacity-40 cursor-not-allowed'}`,
+    style: {
+      fontFamily: "'Funnel Sans', sans-serif"
+    }
+  }, "Half day"));
 }
 function DriverCard({
   driver,
@@ -14684,6 +14772,7 @@ function DriverCard({
   customers,
   driverDayLogs,
   setDriverDayHours,
+  setDriverDayHalf,
   week,
   onEdit,
   onDelete,
@@ -14856,7 +14945,9 @@ function DriverCard({
     maxDay: maxDay,
     dayLabel: dayLabel(iso),
     driverId: driver.id,
-    setDriverDayHours: setDriverDayHours
+    halfDay: !!(driverDayLogs || []).find(l => l.driverId === driver.id && l.date === iso && l.halfDay),
+    setDriverDayHours: setDriverDayHours,
+    setDriverDayHalf: setDriverDayHalf
   })))), /*#__PURE__*/React.createElement("div", {
     className: "mb-3 pt-3 border-t border-stone-100"
   }, /*#__PURE__*/React.createElement("div", {

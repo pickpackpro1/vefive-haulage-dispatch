@@ -1214,8 +1214,8 @@ function getWeekDates(offset = 0) {
     year: 'numeric'
   });
   return {
-    start: mon.toISOString().slice(0, 10),
-    end: sun.toISOString().slice(0, 10),
+    start: fmtDateStr(mon),
+    end: fmtDateStr(sun),
     label: `${fmtShort(mon)} – ${fmtLong(sun)}`,
     shortLabel: `${fmtShort(mon)} – ${fmtShort(sun)}`
   };
@@ -2740,7 +2740,7 @@ function previousDayRestGap(vehicleId, dateStr, jobs, settings) {
   for (let back = 1; back <= 2; back++) {
     const prev = new Date(today);
     prev.setDate(prev.getDate() - back);
-    const prevStr = prev.toISOString().slice(0, 10);
+    const prevStr = fmtDateStr(prev);
     const prevJobs = (jobs || []).filter(j => j.date === prevStr && j.vehicleId === vehicleId && j.status !== 'cancelled' && parseHHMM(j.scheduledTime) != null).map(j => ({
       ...jobStartEnd(j, settings)
     })).sort((a, b) => a.start - b.start);
@@ -3445,7 +3445,7 @@ function fuelStats(fuelLogs, weeksBack = 4) {
   if (!fuelLogs.length) return null;
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - weeksBack * 7);
-  const cs = cutoff.toISOString().slice(0, 10);
+  const cs = fmtDateStr(cutoff);
   const recent = fuelLogs.filter(l => l.date >= cs && Number(l.litres) > 0 && Number(l.totalCost) > 0);
   if (recent.length === 0) return {
     fillUps: 0,
@@ -3483,7 +3483,7 @@ function exportJobsToCsv(jobs, customers, settings, drivers, paymentTerms) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `haulage-jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `haulage-jobs-${fmtDateStr(new Date())}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -4109,7 +4109,7 @@ function exportBackup(settings, jobs, customers, fuelLogs, drivers, driverDayLog
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `vefive-dispatch-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `vefive-dispatch-backup-${fmtDateStr(new Date())}.json`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -4479,7 +4479,7 @@ function HaulageDispatchDashboard() {
   const recentJobs = useMemo(() => {
     const co = new Date();
     co.setDate(co.getDate() - 14);
-    const cs = co.toISOString().slice(0, 10);
+    const cs = fmtDateStr(co);
     return jobs.filter(j => j.date >= cs).sort((a, b) => b.date.localeCompare(a.date));
   }, [jobs]);
   const backloadBuckets = useMemo(() => ({
@@ -8808,7 +8808,7 @@ function todayIsoStr() {
 function minusDaysIso(n) {
   const d = new Date();
   d.setDate(d.getDate() - n);
-  return d.toISOString().slice(0, 10);
+  return fmtDateStr(d);
 }
 function DateRangePicker({
   range,
@@ -8918,8 +8918,8 @@ function ReportsView({
     const prevStart = new Date(prevEnd);
     prevStart.setDate(prevStart.getDate() - lenDays + 1);
     return {
-      start: prevStart.toISOString().slice(0, 10),
-      end: prevEnd.toISOString().slice(0, 10)
+      start: fmtDateStr(prevStart),
+      end: fmtDateStr(prevEnd)
     };
   }, [range]);
   const reportPresets = useMemo(() => {
@@ -9944,7 +9944,7 @@ function NotableRow({
 // 3m / 6m are rolling windows ending today; YTD runs Jan 1 → today.
 function getPnLPresets() {
   const today = new Date();
-  const todayStr = today.toISOString().slice(0, 10);
+  const todayStr = fmtDateStr(today);
   const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
   const startOfLastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
   const endOfLastMonth = new Date(today.getFullYear(), today.getMonth(), 0);
@@ -9952,9 +9952,9 @@ function getPnLPresets() {
   const minusDays = n => {
     const d = new Date();
     d.setDate(d.getDate() - n);
-    return d.toISOString().slice(0, 10);
+    return fmtDateStr(d);
   };
-  const iso = d => d.toISOString().slice(0, 10);
+  const iso = d => fmtDateStr(d);
   return [{
     label: 'This month',
     start: iso(startOfMonth),
@@ -9989,8 +9989,8 @@ function getPrevRange(range) {
   const prevStart = new Date(prevEnd);
   prevStart.setDate(prevStart.getDate() - (lengthDays - 1));
   return {
-    start: prevStart.toISOString().slice(0, 10),
-    end: prevEnd.toISOString().slice(0, 10)
+    start: fmtDateStr(prevStart),
+    end: fmtDateStr(prevEnd)
   };
 }
 
@@ -14312,7 +14312,7 @@ function driverWeeklyStats(driverId, jobs, driverDayLogs, settings, week) {
   for (let i = 0; i < 7; i++) {
     const d = new Date(start);
     d.setDate(start.getDate() + i);
-    daily[d.toISOString().slice(0, 10)] = 0;
+    daily[fmtDateStr(d)] = 0;
   }
   // Hours from the daily log
   for (const log of driverDayLogs || []) {
@@ -14361,7 +14361,7 @@ const DAILY_HARD = 13; // daily working-time hard flag (closer to 15hr max with 
 const FORTNIGHTLY_DH_LIMIT = 90; // drivers' hours fortnightly limit (driving only — used as a working-time comparator)
 const CONSECUTIVE_DAYS_MAX = 6;
 function isoDay(d) {
-  return d.toISOString().slice(0, 10);
+  return fmtDateStr(d);
 }
 function lastNDates(n, asOfDateStr) {
   // Returns an ascending array of YYYY-MM-DD strings ending at asOfDateStr (default today).

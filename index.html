@@ -97,6 +97,9 @@
 
 <script>
 window.addEventListener('error', function (e) {
+  // Browser extensions (e.g. crypto wallets) throw into the page too — not our
+  // error, so don't cover the app with it.
+  if (/^[a-z-]+-extension:/.test(e.filename || '')) return;
   var f = document.getElementById('fatal');
   if (f) {
     f.classList.add('show');
